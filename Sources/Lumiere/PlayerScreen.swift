@@ -4,6 +4,7 @@ import SwiftUI
 struct PlayerScreen: View {
     @StateObject private var model = PlayerModel()
     @ObservedObject private var settings = AppSettings.shared
+    @ObservedObject private var broadcast = BroadcastController.shared
     @Environment(\.colorScheme) private var colorScheme
     @State private var dropTargeted = false
     @State private var scrub = 0.0
@@ -225,6 +226,19 @@ struct PlayerScreen: View {
                 ) {
                     model.setPictureInPicture(!model.pictureInPicture)
                 }
+                Button {
+                    broadcast.toggle()
+                } label: {
+                    Image(systemName: "antenna.radiowaves.left.and.right")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(broadcast.isRunning ? Color.lumiereAccent : Color.primary)
+                        .frame(width: 32, height: 32)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(model.vlcMissing)
+                .opacity(model.vlcMissing ? 0.35 : 1)
+                .help(broadcast.isRunning ? "Остановить трансляцию" : "Начать трансляцию")
                 IconButton(system: "arrow.up.left.and.arrow.down.right", help: "На весь экран") {
                     model.toggleFullscreen()
                 }
@@ -679,10 +693,10 @@ private struct PlaybackCueOverlay: View {
             .scaleEffect(expand ? 1.55 : 0.82)
             .opacity(fade ? 0 : 1)
             .onAppear {
-                withAnimation(.linear(duration: 0.32)) {
+                withAnimation(.linear(duration: 0.52)) {
                     expand = true
                 }
-                withAnimation(.easeIn(duration: 0.2).delay(0.08)) {
+                withAnimation(.easeIn(duration: 0.4).delay(0.12)) {
                     fade = true
                 }
             }

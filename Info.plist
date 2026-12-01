@@ -56,15 +56,17 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0.46</string>
+	<string>1.0.67</string>
 	<key>CFBundleVersion</key>
-	<string>1.0.46</string>
+	<string>1.0.67</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.video</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Lumiere показывает картинку на телефоне или планшете в той же сети Wi-Fi. Звук остаётся на компьютере.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

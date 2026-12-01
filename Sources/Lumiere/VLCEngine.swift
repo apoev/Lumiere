@@ -130,12 +130,22 @@ final class VLCEngine {
     private let player: OpaquePointer
     private var callbackToken: UnsafeMutableRawPointer?
     var onEvent: ((EngineEvent) -> Void)?
+    /// Путь готового снимка. Вызывается с потока VLC, не с главного.
+    var onSnapshot: ((String) -> Void)?
 
     init?(pluginPath: String) {
         signal(SIGPIPE, SIG_IGN)
         // В этой сборке VLC ключ --plugin-path удалён и роняет libvlc_new.
         setenv("VLC_PLUGIN_PATH", pluginPath, 1)
-        let args = ["--quiet", "--ignore-config", "--no-video-title-show", "--vout=macosx"]
+        let args = [
+            "--quiet",
+            "--ignore-config",
+            "--no-video-title-show",
+            "--vout=macosx",
+            "--snapshot-format=jpg",
+            "--no-snapshot-preview",
+            "--no-osd"
+        ]
         let cargs = args.map { strdup($0) }
         defer { cargs.forEach { free($0) } }
         let pointers = cargs.map { UnsafePointer($0) }
@@ -161,7 +171,8 @@ final class VLCEngine {
                 eventCode(libvlc_MediaPlayerEncounteredError),
                 eventCode(libvlc_MediaPlayerPlaying),
                 eventCode(libvlc_MediaPlayerPaused),
-                eventCode(libvlc_MediaPlayerStopped)
+                eventCode(libvlc_MediaPlayerStopped),
+                eventCode(libvlc_MediaPlayerSnapshotTaken)
             ]
             for type in types {
                 libvlc_event_attach(manager, type, vlcEventCallback, token)
@@ -203,6 +214,10 @@ final class VLCEngine {
         url.withUnsafeFileSystemRepresentation { representation in
             guard let representation else { return }
             guard let media = libvlc_media_new_path(instance, representation) else { return }
+            // Иначе каждый снимок для телефона пишет путь к файлу поверх кадра.
+            for option in [":no-osd", ":no-video-title-show", ":no-snapshot-preview"] {
+                option.withCString { libvlc_media_add_option(media, $0) }
+            }
             libvlc_media_player_set_media(player, media)
             libvlc_media_release(media)
             libvlc_media_player_play(player)
@@ -254,6 +269,14 @@ final class VLCEngine {
         libvlc_media_player_has_vout(player) > 0
     }
 
+    /// Снимок текущего кадра в файл. Окно плеера не трогаем:
+    /// libvlc_video_set_callbacks заменил бы вывод на мониторе.
+    func takeSnapshot(to path: String) -> Bool {
+        path.withCString { cString in
+            libvlc_video_take_snapshot(player, 0, cString, 640, 0) == 0
+        }
+    }
+
     func videoSize() -> NSSize? {
         var width: UInt32 = 0
         var height: UInt32 = 0
@@ -263,7 +286,10 @@ final class VLCEngine {
         return NSSize(width: CGFloat(width), height: CGFloat(height))
     }
 
-    func handle(eventType: Int32) {
+    func handle(eventType: Int32, snapshotPath: String? = nil) {
+        if let snapshotPath {
+            onSnapshot?(snapshotPath)
+        }
         let event: EngineEvent?
         switch eventType {
         case eventCode(libvlc_MediaPlayerEndReached):
@@ -293,5 +319,9 @@ private func eventCode(_ type: libvlc_event_e) -> libvlc_event_type_t {
 private let vlcEventCallback: libvlc_callback_t = { event, data in
     guard let event, let data else { return }
     let engine = Unmanaged<VLCEngine>.fromOpaque(data).takeUnretainedValue()
-    engine.handle(eventType: event.pointee.type)
+    var snapshot: String?
+    if let name = lumiere_snapshot_filename(event) {
+        snapshot = String(cString: name)
+    }
+    engine.handle(eventType: event.pointee.type, snapshotPath: snapshot)
 }

@@ -80,6 +80,9 @@ final class PlayerModel: ObservableObject {
     @Published var status: String?
     @Published var vlcMissing = false
     @Published var playbackCue: PlaybackCue?
+    /// Номер последней вспышки. Не сбрасывается, чтобы телефон успел её увидеть.
+    private(set) var playCueSerial = 0
+    private(set) var playCueKind = "play"
 
     let engine: VLCEngine?
     private var keyMonitor: Any?
@@ -625,6 +628,8 @@ final class PlayerModel: ObservableObject {
 
     func flashCue(_ kind: PlaybackCue.Kind) {
         cueClear?.cancel()
+        playCueSerial &+= 1
+        playCueKind = kind == .play ? "play" : "pause"
         let cue = PlaybackCue(kind: kind, token: UUID())
         playbackCue = cue
         let work = DispatchWorkItem { [weak self] in
@@ -632,7 +637,7 @@ final class PlayerModel: ObservableObject {
             self?.playbackCue = nil
         }
         cueClear = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.34, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.54, execute: work)
     }
 
     func dismissCue() {

@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        BroadcastController.shared.stop()
         PlayerModel.current?.saveSession()
     }
 
@@ -31,6 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct LumiereApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @ObservedObject private var broadcast = BroadcastController.shared
 
     var body: some Scene {
         // Одно окно: WindowGroup открывал новое на каждый файл из Finder.
@@ -84,6 +86,9 @@ struct LumiereApp: App {
                     model.setPictureInPicture(!model.pictureInPicture)
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
+                Button(broadcast.isRunning ? "Остановить трансляцию" : "Начать трансляцию") {
+                    broadcast.toggle()
+                }
             }
         }
 
