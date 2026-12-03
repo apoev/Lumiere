@@ -3,7 +3,6 @@ import CoreImage
 import Darwin
 import Foundation
 import ImageIO
-import SystemConfiguration
 
 /// Компьютер остаётся плеером: звук играет здесь, телефон показывает картинку и шлёт команды.
 final class BroadcastController: ObservableObject {
@@ -66,21 +65,20 @@ final class BroadcastController: ObservableObject {
 /// Короткий архив кадров и локальная страница для телефона в той же сети.
 private enum BroadcastLink {
     static let port: UInt16 = 47631
+    /// Одно имя для всех компьютеров. Его объявляет тот, у кого сейчас включена трансляция.
+    static let sharedHost = "lumiere.local"
+    /// Один ключ во всех копиях программы, поэтому сохранённая ссылка не зависит от компьютера.
+    static let sharedToken = "237fec3f3dbd43c087aea633c35d80ef"
     private static let keyName = "lumiere.broadcastKey"
 
-    /// Один и тот же ключ между запусками, чтобы ссылку на телефоне можно было сохранить.
-    static var token: String {
-        if let saved = UserDefaults.standard.string(forKey: keyName), saved.count >= 16 {
-            return saved
-        }
-        let fresh = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
-        UserDefaults.standard.set(fresh, forKey: keyName)
-        return fresh
+    /// Прежняя ссылка с ключом этого компьютера продолжает открывать его, пока ярлык не заменён.
+    static var legacyToken: String? {
+        guard let saved = UserDefaults.standard.string(forKey: keyName), saved.count >= 16 else { return nil }
+        return saved == sharedToken ? nil : saved
     }
 }
 
 private final class BroadcastServer {
-    let token = BroadcastLink.token
     private(set) var port: UInt16 = 0
 
     private let directory = FileManager.default.temporaryDirectory
@@ -90,6 +88,7 @@ private final class BroadcastServer {
     private let lock = NSLock()
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
+    private var sharedName: BroadcastSharedName?
     private var serving = false
     private var lag = 0.0
     private var frames: [Shot] = []
@@ -113,6 +112,7 @@ private final class BroadcastServer {
             return nil
         }
         guard openListen() else { return nil }
+        claimSharedName()
         iconPNG = Self.homeIcon()
         connectHTML = BroadcastPage.connect(watchURL: watchURL, qr: watchURL.flatMap(Self.qrPNG))
         signal(SIGPIPE, SIG_IGN)
@@ -139,6 +139,7 @@ private final class BroadcastServer {
     }
 
     func stop() {
+        releaseSharedName()
         setServing(false)
         let source = self.source
         self.source = nil
@@ -154,8 +155,8 @@ private final class BroadcastServer {
     }
 
     private var watchURL: URL? {
-        guard port > 0, let host = Self.shareHost() else { return nil }
-        return URL(string: "http://\(host):\(port)/watch?k=\(token)")
+        guard port > 0, Self.lanEndpoint() != nil else { return nil }
+        return URL(string: "http://\(BroadcastLink.sharedHost):\(port)/watch?k=\(BroadcastLink.sharedToken)")
     }
 
     private func captureLoop() {
@@ -604,7 +605,10 @@ private final class BroadcastServer {
     }
 
     private func authorized(_ query: [String: String]) -> Bool {
-        query["k"] == token
+        let key = query["k"] ?? ""
+        if key == BroadcastLink.sharedToken { return true }
+        if let legacy = BroadcastLink.legacyToken, key == legacy { return true }
+        return false
     }
 
     private func parse(_ target: String) -> (path: String, query: [String: String]) {
@@ -708,23 +712,18 @@ private final class BroadcastServer {
         }
     }
 
-    /// Имя компьютера в сети не меняется, когда роутер выдаёт новый IP.
-    private static func shareHost() -> String? {
-        if let raw = SCDynamicStoreCopyLocalHostName(nil) as String? {
-            let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !name.isEmpty {
-                return name + ".local"
-            }
-        }
-        return lanHost()
+    private struct LANEndpoint {
+        var ip: String
+        var interfaceIndex: UInt32
     }
 
-    private static func lanHost() -> String? {
+    /// Адрес в локальной сети, на который телефон попадёт по имени lumiere.local.
+    private static func lanEndpoint() -> LANEndpoint? {
         var pointer: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&pointer) == 0, let first = pointer else { return nil }
         defer { freeifaddrs(first) }
-        var wifi: String?
-        var other: String?
+        var wifi: LANEndpoint?
+        var other: LANEndpoint?
         var cursor: UnsafeMutablePointer<ifaddrs>? = first
         while let item = cursor {
             cursor = item.pointee.ifa_next
@@ -736,14 +735,34 @@ private final class BroadcastServer {
             guard getnameinfo(address, length, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
             let ip = String(cString: host)
             guard isPrivate(ip) else { continue }
+            let index = if_nametoindex(item.pointee.ifa_name)
+            guard index > 0 else { continue }
+            let endpoint = LANEndpoint(ip: ip, interfaceIndex: index)
             let name = String(cString: item.pointee.ifa_name)
             if name == "en0" {
-                wifi = ip
+                wifi = endpoint
             } else if other == nil, name.hasPrefix("en") {
-                other = ip
+                other = endpoint
             }
         }
         return wifi ?? other
+    }
+
+    private func claimSharedName() {
+        guard let endpoint = Self.lanEndpoint() else { return }
+        let claimed = BroadcastSharedName(
+            host: BroadcastLink.sharedHost,
+            ip: endpoint.ip,
+            interfaceIndex: endpoint.interfaceIndex
+        )
+        if claimed.start() {
+            sharedName = claimed
+        }
+    }
+
+    private func releaseSharedName() {
+        sharedName?.stop()
+        sharedName = nil
     }
 
     private static func isPrivate(_ ip: String) -> Bool {
@@ -847,7 +866,7 @@ private enum BroadcastPage {
         if let watchURL {
             let text = escape(watchURL.absoluteString)
             address = "<p class=\"url\">\(text)</p>"
-            lead = "Наведите камеру один раз или сохраните ссылку на телефоне. Она не меняется. Звук остаётся на компьютере, на экране телефона только картинка и кнопки."
+            lead = "Наведите камеру один раз и сохраните ссылку. Она одинаковая на любом компьютере с Lumiere. Старые ярлыки, где в адресе имя компьютера, можно удалить. Звук остаётся на компьютере."
             if let qr {
                 let encoded = qr.base64EncodedString()
                 picture = "<div class=\"qr\"><img alt=\"Код для телефона\" src=\"data:image/png;base64,\(encoded)\"></div>"
